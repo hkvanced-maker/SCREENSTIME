@@ -23,7 +23,7 @@ import android.widget.TextView
  *     [ ⋯ ]  [ حذف بعد از ۴۵ دقیقه ]  [ ✕ ]
  *
  *  - middle button: delete the screenshot after the default delay
- *  - ⋯            : open a list of other delays (1 minute ... 30 days); one tap on an item picks it
+ *  - ⋯            : open a list of other delays (your own list); one tap on an item picks it
  *  - ✕            : close the bar
  *
  * If nobody touches it, the bar closes itself after the number of seconds set in the app.
@@ -48,31 +48,33 @@ class Popup(private val ctx: Context) {
         target = uri
         chosen = false
 
-        val pos = Prefs.position(ctx)
-        val row = pos / 3
-        val col = pos % 3
-        val view = build(menuAbove = row == 2)
+        val screen = wm.maximumWindowMetrics.bounds
+        val sw = screen.width()
+        val sh = screen.height()
+        val nearBottom = Prefs.posY(ctx) > 0.5f      // list opens away from the nearest edge
+        val view = build(menuAbove = nearBottom)
+        val any = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        view.measure(any, any)
+        val w = view.measuredWidth
+        val h = view.measuredHeight
 
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         )
-        val vertical = when (row) {
-            0 -> Gravity.TOP
-            1 -> Gravity.CENTER_VERTICAL
-            else -> Gravity.BOTTOM
-        }
-        val horizontal = when (col) {
-            0 -> Gravity.LEFT
-            1 -> Gravity.CENTER_HORIZONTAL
-            else -> Gravity.RIGHT
-        }
-        lp.gravity = vertical or horizontal
-        lp.x = if (col == 1) 0 else dp(Prefs.margin(ctx))
-        lp.y = if (row == 1) 0 else dp(Prefs.margin(ctx))
+        // the saved position is the centre of the bar, as a fraction of the whole screen
+        val cx = Prefs.posX(ctx) * sw
+        val cy = Prefs.posY(ctx) * sh
+        lp.gravity = (if (nearBottom) Gravity.BOTTOM else Gravity.TOP) or Gravity.LEFT
+        lp.x = (cx - w / 2f).toInt().coerceIn(0, maxOf(0, sw - w))
+        val y = if (nearBottom) sh - cy - h / 2f else cy - h / 2f
+        lp.y = y.toInt().coerceIn(0, maxOf(0, sh - h))
 
         try {
             wm.addView(view, lp)
@@ -122,7 +124,7 @@ class Popup(private val ctx: Context) {
         target?.let { DeleteWorker.schedule(ctx, it, minutes) }
         ui.removeCallbacks(onTimeout)
         menu?.visibility = View.GONE
-        mainButton?.text = "✓ " + deleteLabel(minutes)
+        mainButton?.text = "✓ " + deleteLabel(ctx, minutes)
         ui.postDelayed(onFinished, 1200)
     }
 
@@ -144,9 +146,9 @@ class Popup(private val ctx: Context) {
         // list of delays, hidden until the three dots are tapped
         val list = LinearLayout(ctx)
         list.orientation = LinearLayout.VERTICAL
-        for (minutes in DURATION_CHOICES) {
+        for (minutes in Prefs.durations(ctx)) {
             val item = TextView(ctx)
-            item.text = durationLabel(minutes)
+            item.text = durationLabel(ctx, minutes)
             item.setTextColor(Color.WHITE)
             item.textSize = 15f
             item.gravity = Gravity.CENTER
@@ -163,12 +165,13 @@ class Popup(private val ctx: Context) {
         val more = icon(R.drawable.ic_more, "گزینه‌های زمان")
         val close = icon(R.drawable.ic_close, "بستن")
         val main = TextView(ctx)
-        main.text = deleteLabel(Prefs.defaultMinutes(ctx))
+        main.text = deleteLabel(ctx, Prefs.defaultMinutes(ctx))
         main.setTextColor(Color.WHITE)
         main.textSize = 14f
         main.setTypeface(main.typeface, Typeface.BOLD)
         main.gravity = Gravity.CENTER
         main.setPadding(dp(16), 0, dp(16), 0)
+        main.minWidth = dp(64)
         main.background = rounded(ACCENT, 20)
 
         main.setOnClickListener { choose(Prefs.defaultMinutes(ctx)) }

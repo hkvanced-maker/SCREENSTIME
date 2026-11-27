@@ -17,10 +17,12 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -28,13 +30,13 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 
-/** Single settings screen: on/off, permissions, popup position, timings. */
+/** Single settings screen: on/off, permissions, popup placement, timings, delay list. */
 class MainActivity : Activity() {
 
     private class Perm(val title: String, val ok: Boolean, val grant: () -> Unit)
 
-    private val cells = ArrayList<TextView>()
     private lateinit var permsBox: LinearLayout
+    private lateinit var chips: FlowLayout
     private var testPopup: Popup? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,6 +76,9 @@ class MainActivity : Activity() {
             }
         }
 
+        chips = FlowLayout(this)
+        refreshChips()
+
         val page = LinearLayout(this)
         page.orientation = LinearLayout.VERTICAL
         page.setPadding(dp(16), dp(16), dp(16), dp(32))
@@ -83,13 +88,7 @@ class MainActivity : Activity() {
         page.addView(hint)
         page.addView(card("", master))
         page.addView(card("مجوزها (سه مورد اول لازمه)", permsBox))
-        page.addView(
-            card(
-                "جای نمایش پاپ‌آپ",
-                positionPicker(),
-                slider("فاصله از لبه", 0, 160, Prefs.margin(this), { faNum(it) }) { Prefs.setMargin(this, it) }
-            )
-        )
+        page.addView(card("جای نمایش پاپ‌آپ", placementPicker()))
         page.addView(
             card(
                 "زمان‌ها",
@@ -100,6 +99,7 @@ class MainActivity : Activity() {
                 ignoreSwitch
             )
         )
+        page.addView(card("لیست زمان‌ها (پشت ⋯)", *durationEditor()))
         page.addView(testButton)
 
         val scroll = ScrollView(this)
@@ -189,51 +189,57 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------------------------------------------------------------- settings widgets
+    // ---------------------------------------------------------------- placement
 
-    /** 3x3 grid that looks like the screen; tap a cell to choose where the popup appears. */
-    private fun positionPicker(): View {
-        val grid = LinearLayout(this)
-        grid.orientation = LinearLayout.VERTICAL
-        grid.layoutDirection = View.LAYOUT_DIRECTION_LTR          // left stays left
-        grid.background = rounded(Color.parseColor("#E5E7EB"), 14)
-        grid.setPadding(dp(4), dp(4), dp(4), dp(4))
-        val gridLp = LinearLayout.LayoutParams(WRAP, WRAP)
-        gridLp.gravity = Gravity.CENTER_HORIZONTAL
-        grid.layoutParams = gridLp
+    /** A phone-shaped box: touch or drag anywhere to choose where the popup appears. */
+    private fun placementPicker(): View {
+        val bounds = windowManager.maximumWindowMetrics.bounds
+        val shortSide = minOf(bounds.width(), bounds.height()).toFloat()
+        val longSide = maxOf(bounds.width(), bounds.height()).toFloat()
+        val pw = dp(220)
+        val ph = (pw * longSide / shortSide).toInt()
+        val scale = pw / shortSide
+        val density = resources.displayMetrics.density
+        val mockW = (200 * density * scale).toInt().coerceAtLeast(dp(40))     // real bar is ~200dp wide
+        val mockH = (52 * density * scale).toInt().coerceAtLeast(dp(16))
 
-        cells.clear()
-        for (r in 0..2) {
-            val row = LinearLayout(this)
-            row.orientation = LinearLayout.HORIZONTAL
-            for (c in 0..2) {
-                val index = r * 3 + c
-                val cell = TextView(this)
-                cell.gravity = Gravity.CENTER
-                cell.textSize = 18f
-                cell.setOnClickListener {
-                    Prefs.setPosition(this, index)
-                    paintCells()
-                }
-                cells.add(cell)
-                val lp = LinearLayout.LayoutParams(dp(64), dp(52))
-                lp.setMargins(dp(3), dp(3), dp(3), dp(3))
-                row.addView(cell, lp)
+        val mock = TextView(this)
+        mock.text = "⋯   ${shortLabel(Prefs.defaultMinutes(this))}   ✕"
+        mock.textSize = 10f
+        mock.setTextColor(Color.WHITE)
+        mock.gravity = Gravity.CENTER
+        mock.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        mock.background = rounded(Color.parseColor("#202124"), 14)
+
+        fun place(fx: Float, fy: Float) {
+            mock.translationX = (fx * pw - mockW / 2f).coerceIn(0f, (pw - mockW).toFloat())
+            mock.translationY = (fy * ph - mockH / 2f).coerceIn(0f, (ph - mockH).toFloat())
+        }
+
+        val frame = FrameLayout(this)
+        frame.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        frame.background = rounded(Color.parseColor("#D1D5DB"), 22)
+        frame.addView(mock, FrameLayout.LayoutParams(mockW, mockH))
+        val frameLp = LinearLayout.LayoutParams(pw, ph)
+        frameLp.gravity = Gravity.CENTER_HORIZONTAL
+        frameLp.topMargin = dp(6)
+        frame.layoutParams = frameLp
+        place(Prefs.posX(this), Prefs.posY(this))
+
+        frame.setOnTouchListener { v, e ->
+            v.parent.requestDisallowInterceptTouchEvent(true)     // don't scroll the page while dragging
+            val fx = (e.x / pw).coerceIn(0f, 1f)
+            val fy = (e.y / ph).coerceIn(0f, 1f)
+            place(fx, fy)
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+                Prefs.setPos(this, fx, fy)
             }
-            grid.addView(row)
+            true
         }
-        paintCells()
-        return grid
+        return frame
     }
 
-    private fun paintCells() {
-        val selected = Prefs.position(this)
-        cells.forEachIndexed { i, cell ->
-            cell.text = if (i == selected) "●" else ""
-            cell.setTextColor(Color.WHITE)
-            cell.background = rounded(if (i == selected) PRIMARY else Color.WHITE, 10)
-        }
-    }
+    // ---------------------------------------------------------------- settings widgets
 
     private fun slider(
         title: String, lo: Int, hi: Int, value: Int,
@@ -267,7 +273,7 @@ class MainActivity : Activity() {
         return box
     }
 
-    /** Default delay shown on the middle button of the popup. */
+    /** Default delay shown on the middle button: "45", "45m", "2h", "3d". */
     private fun minutesInput(): View {
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
@@ -275,20 +281,118 @@ class MainActivity : Activity() {
         row.setPadding(0, dp(10), 0, dp(6))
 
         val input = EditText(this)
-        input.inputType = InputType.TYPE_CLASS_NUMBER
+        input.inputType = InputType.TYPE_CLASS_TEXT
+        input.setSingleLine()
         input.gravity = Gravity.CENTER
-        input.setText(Prefs.defaultMinutes(this).toString())
+        input.setText(shortLabel(Prefs.defaultMinutes(this)))
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                val v = s?.toString()?.toIntOrNull()
-                if (v != null && v in 1..525600) Prefs.setDefaultMinutes(this@MainActivity, v)
+                val v = parseDuration(s?.toString() ?: "")
+                if (v != null) Prefs.setDefaultMinutes(this@MainActivity, v)
             }
         })
 
-        row.addView(label("زمان پیش‌فرض دکمه‌ی وسط (دقیقه)", 14f, INK), LinearLayout.LayoutParams(0, WRAP, 1f))
+        row.addView(label("زمان پیش‌فرض دکمه‌ی وسط (مثلا 45m یا 2h)", 14f, INK), LinearLayout.LayoutParams(0, WRAP, 1f))
         row.addView(input, LinearLayout.LayoutParams(dp(90), WRAP))
+        return row
+    }
+
+    /** Which delays appear behind the dots + how they are written. */
+    private fun durationEditor(): Array<View> {
+        val style = segmented("45m", "۴۵ دقیقه", if (Prefs.shortLabels(this)) 0 else 1) {
+            Prefs.setShortLabels(this, it == 0)
+            refreshChips()
+        }
+        val styleTitle = label("شکل نوشتن زمان‌ها", 14f, INK)
+        styleTitle.setPadding(0, 0, 0, dp(6))
+
+        val tapHint = label("روی هر زمان بزنی حذف میشه.", 12f, MUTED)
+        tapHint.setPadding(0, dp(14), 0, dp(6))
+
+        val input = EditText(this)
+        input.hint = "مثلا 90m یا 2h یا 3d"
+        input.inputType = InputType.TYPE_CLASS_TEXT
+        input.setSingleLine()
+        val add = Button(this)
+        add.text = "افزودن"
+        add.setOnClickListener {
+            val v = parseDuration(input.text.toString())
+            val cur = Prefs.durations(this)
+            if (v == null) {
+                toast("فرمت درست نیست. مثال: 90m ، 2h ، 3d")
+            } else if (cur.size >= 30) {
+                toast("حداکثر ۳۰ زمان")
+            } else {
+                Prefs.setDurations(this, cur + v)
+                input.setText("")
+                refreshChips()
+            }
+        }
+        val addRow = LinearLayout(this)
+        addRow.orientation = LinearLayout.HORIZONTAL
+        addRow.gravity = Gravity.CENTER_VERTICAL
+        addRow.setPadding(0, dp(10), 0, 0)
+        addRow.addView(input, LinearLayout.LayoutParams(0, WRAP, 1f))
+        addRow.addView(add)
+
+        val reset = Button(this)
+        reset.text = "بازنشانی لیست"
+        reset.setOnClickListener {
+            Prefs.setDurations(this, DEFAULT_DURATIONS)
+            refreshChips()
+        }
+
+        return arrayOf(styleTitle, style, tapHint, chips, addRow, reset)
+    }
+
+    private fun refreshChips() {
+        chips.removeAllViews()
+        for (m in Prefs.durations(this)) {
+            val chip = label(durationLabel(this, m) + "  ✕", 14f, INK)
+            chip.setPadding(dp(12), dp(7), dp(12), dp(7))
+            chip.background = rounded(Color.parseColor("#E5E7EB"), 16)
+            chip.setOnClickListener {
+                val cur = Prefs.durations(this)
+                if (cur.size > 1) {
+                    Prefs.setDurations(this, cur - m)
+                    refreshChips()
+                } else {
+                    toast("حداقل یه زمان باید بمونه")
+                }
+            }
+            chips.addView(chip)
+        }
+    }
+
+    /** Two-option toggle button. */
+    private fun segmented(a: String, b: String, selected: Int, pick: (Int) -> Unit): View {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        row.background = rounded(Color.parseColor("#E5E7EB"), 14)
+        row.setPadding(dp(3), dp(3), dp(3), dp(3))
+
+        val tabs = ArrayList<TextView>()
+        fun paint(sel: Int) {
+            tabs.forEachIndexed { i, t ->
+                t.setTextColor(if (i == sel) Color.WHITE else INK)
+                t.background = rounded(if (i == sel) PRIMARY else Color.TRANSPARENT, 11)
+            }
+        }
+        for ((i, text) in listOf(a, b).withIndex()) {
+            val t = label(text, 14f, INK, true)
+            t.gravity = Gravity.CENTER
+            t.setPadding(0, dp(9), 0, dp(9))
+            t.setOnClickListener {
+                paint(i)
+                pick(i)
+            }
+            tabs.add(t)
+            row.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
+        }
+        paint(selected)
         return row
     }
 
